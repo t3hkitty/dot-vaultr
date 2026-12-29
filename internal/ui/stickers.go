@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/base64"
 	"fmt"
 	"image"
 	"os"
@@ -18,42 +19,52 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
+	"dot/internal/anymd"
 	"dot/internal/canvas"
 	"dot/internal/document"
 	"dot/internal/export"
+	"dot/internal/object3l"
 	"dot/internal/settings"
+	"dot/internal/vaultr"
 )
 
 // The sticker library: anything you've drawn, saved once and dropped into
 // any page later. Each sticker is a small one-page notebook file in the
 // settings folder, so it keeps everything (ink, shapes, text, pictures).
+// Vault Stencils are backed by individual .yaml / .svg Leaves in the active vault.
 
 type sticker struct {
-	path    string
-	name    string
-	pack    string
-	section string
-	search  string
-	items   []document.Item
-	bounds  document.Rect
-	use     widget.Clickable
-	del     widget.Clickable
-	dl      widget.Clickable
+	path           string
+	name           string
+	pack           string
+	section        string
+	search         string
+	items          []document.Item
+	bounds         document.Rect
+	stencilObj     *object3l.Object
+	stencilSVGPath string
+	stencilSidecar string
+	use            widget.Clickable
+	del            widget.Clickable
+	dl             widget.Clickable
 }
 
 type stickerState struct {
-	on          bool
-	loaded      bool
-	list        []*sticker
-	uml         []*sticker
-	sys         []*sticker
-	scroll      widget.List
-	close       widget.Clickable
-	getPacks    widget.Clickable // download packs from the internet (desktop only)
-	search      widget.Editor
-	searchClear widget.Clickable
-	tab         int // 0=All, 1=Stickers, 2=UML, 3=System Design
-	tabs        [4]widget.Clickable
+	on               bool
+	loaded           bool
+	vaultLoaded      bool
+	list             []*sticker
+	vaultStencils    []*sticker
+	uml              []*sticker
+	sys              []*sticker
+	scroll           widget.List
+	close            widget.Clickable
+	getPacks         widget.Clickable // download packs from the internet (desktop only)
+	importExcalidraw widget.Clickable // split .excalidrawlib into individual vault stencil files
+	search           widget.Editor
+	searchClear      widget.Clickable
+	tab              int // 0=All, 1=Stencils, 2=Stickers, 3=UML, 4=System Design
+	tabs             [5]widget.Clickable
 }
 
 func (a *App) loadStickers() {
@@ -170,6 +181,181 @@ func (a *App) downloadSticker(st *sticker) {
 	a.exportBytes(name+".png", data, "Sticker downloaded as PNG")
 }
 
+// loadVaultStencils populates s.vaultStencils from the active vault's VaultIndex.Stencils.
+// Each stencil lives as an individual .yaml or .svg file in the flat pool (no monolithic blob).
+func (a *App) loadVaultStencils() {
+	s := &a.stickerUI
+	s.vaultLoaded = true
+	s.vaultStencils = nil
+	a.ensureVaultLoaded()
+	if a.vaultUI.idx == nil {
+		return
+	}
+	for _, leaf := range a.vaultUI.idx.Stencils {
+		if leaf == nil {
+			continue
+		}
+		meta := append([]string{leaf.DisplayTitle(), leaf.BaseName, "stencil"}, leaf.EffectiveTags...)
+		ext := strings.ToLower(leaf.Ext)
+		switch ext {
+		case ".yaml":
+			obj, err := object3l.LoadYAML(leaf.PrimaryPath)
+			if err != nil {
+				continue
+			}
+			b := obj.NormalizeBounds()
+			rect := document.Rect{Min: f32.Pt(0, 0), Max: f32.Pt(float32(b.W), float32(b.H))}
+			el, err := object3l.NewElement(obj, rect)
+			if err != nil {
+				continue
+			}
+			s.vaultStencils = append(s.vaultStencils, &sticker{
+				path:       leaf.PrimaryPath,
+				name:       leaf.DisplayTitle(),
+				section:    "Vault Stencils",
+				search:     strings.Join(meta, " "),
+				items:      []document.Item{el},
+				bounds:     rect,
+				stencilObj: obj,
+			})
+		case ".svg":
+			raw, err := os.ReadFile(leaf.PrimaryPath)
+			if err != nil {
+				continue
+			}
+			var preview []document.Item
+			var rect document.Rect
+			if parsed, err := object3l.ParseSVG(raw); err == nil {
+				vb := parsed.ViewBox
+				rect = document.Rect{Min: f32.Pt(0, 0), Max: f32.Pt(float32(max(40, vb.W)), float32(max(40, vb.H)))}
+				for _, sh := range parsed.Shapes {
+					preview = append(preview, object3l.ShapeToDocumentItems(sh, f32.Pt(0, 0), 1)...)
+				}
+				for _, obj := range parsed.Objects {
+					if el, err := object3l.NewElement(obj, rect); err == nil {
+						preview = append(preview, el)
+					}
+				}
+			}
+			if len(preview) == 0 {
+				if pngBytes, err := object3l.RasterizeSVGFallback(raw, 256); err == nil {
+					rect = document.Rect{Min: f32.Pt(0, 0), Max: f32.Pt(100, 100)}
+					el := &document.RawElement{Name: "image", Inner: base64.StdEncoding.EncodeToString(pngBytes)}
+					el.SetAttr("left", "0")
+					el.SetAttr("top", "0")
+					el.SetAttr("right", "100")
+					el.SetAttr("bottom", "100")
+					preview = []document.Item{el}
+				}
+			}
+			s.vaultStencils = append(s.vaultStencils, &sticker{
+				path:           leaf.PrimaryPath,
+				name:           leaf.DisplayTitle(),
+				section:        "Vault Stencils",
+				search:         strings.Join(meta, " "),
+				items:          preview,
+				bounds:         rect,
+				stencilSVGPath: leaf.PrimaryPath,
+				stencilSidecar: leaf.SidecarPath,
+			})
+		}
+	}
+}
+
+// ImportExcalidrawLibToVault splits an .excalidrawlib JSON document into individual
+// YYYYMMDD-HHMM_<slug>.yaml stencil files inside vaultRoot (zero monolithic blob).
+func ImportExcalidrawLibToVault(data []byte, vaultRoot string) ([]string, error) {
+	objs, err := object3l.ParseExcalidrawLib(data)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(vaultRoot, 0o755); err != nil {
+		return nil, err
+	}
+	now := time.Now().In(vaultr.PacificLocation())
+	var written []string
+	for _, obj := range objs {
+		name := vaultr.NormalizeFilename(obj.Name+".yaml", now)
+		stem := strings.TrimSuffix(name, ".yaml")
+		dst := filepath.Join(vaultRoot, stem+".yaml")
+		for i := 2; i < 1000; i++ {
+			if _, err := os.Stat(dst); os.IsNotExist(err) {
+				break
+			}
+			stem = fmt.Sprintf("%s-%d", strings.TrimSuffix(name, ".yaml"), i)
+			dst = filepath.Join(vaultRoot, stem+".yaml")
+		}
+		obj.ID = stem
+		obj.Kind = "stencil"
+		hasStencil := false
+		for _, tg := range obj.Tags {
+			if strings.EqualFold(tg, "stencil") {
+				hasStencil = true
+				break
+			}
+		}
+		if !hasStencil {
+			obj.Tags = append(obj.Tags, "stencil")
+		}
+		if err := object3l.WriteYAML(dst, obj); err != nil {
+			return written, err
+		}
+		// Ensure AnyMD metadata keys (category: art, title, created, updated, kind: stencil) survive cleanly.
+		if raw, err := os.ReadFile(dst); err == nil {
+			if sc, err := anymd.ParseSidecar(raw); err == nil {
+				sc.ID = stem
+				sc.Title = obj.Name
+				sc.Category = "art"
+				sc.Kind = "stencil"
+				sc.Tags = obj.Tags
+				sc.Status = "active"
+				ts := now.Format(time.RFC3339)
+				if sc.Created == "" {
+					sc.Created = ts
+				}
+				sc.Updated = ts
+				_ = anymd.WriteSidecar(dst, sc)
+			}
+		}
+		written = append(written, dst)
+	}
+	return written, nil
+}
+
+func (a *App) importExcalidrawLib() {
+	vaultRoot := a.activeVaultRoot()
+	a.async(func() func() {
+		rc, err := a.chooseFile("excalidrawlib", "json")
+		if err != nil {
+			return a.pickFailed(err)
+		}
+		defer rc.Close()
+		var buf strings.Builder
+		tmp := make([]byte, 32*1024)
+		for {
+			n, rerr := rc.Read(tmp)
+			if n > 0 {
+				buf.Write(tmp[:n])
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		written, err := ImportExcalidrawLibToVault([]byte(buf.String()), vaultRoot)
+		return func() {
+			if err != nil {
+				a.notifyRaw("Excalidraw import failed: " + err.Error())
+				return
+			}
+			a.refreshVault()
+			a.stickerUI.vaultLoaded = false
+			a.stickerUI.on = true
+			a.stickerUI.tab = 1
+			a.notifyRaw(fmt.Sprintf("Imported %d stencils into %s", len(written), filepath.Base(vaultRoot)))
+		}
+	})
+}
+
 func (a *App) stickerClicks(gtx C) {
 	s := &a.stickerUI
 	if s.close.Clicked(gtx) {
@@ -178,12 +364,43 @@ func (a *App) stickerClicks(gtx C) {
 	if !touchUI && s.getPacks.Clicked(gtx) {
 		a.openPackDialog()
 	}
+	if s.importExcalidraw.Clicked(gtx) {
+		a.importExcalidrawLib()
+	}
 	if s.searchClear.Clicked(gtx) {
 		s.search.SetText("")
 	}
 	for i := range s.tabs {
 		if s.tabs[i].Clicked(gtx) {
 			s.tab = i
+		}
+	}
+	for _, st := range s.vaultStencils {
+		if st.use.Clicked(gtx) {
+			if st.stencilObj != nil {
+				if err := a.cv.InsertObject3L(st.stencilObj); err != nil {
+					a.notifyRaw("Couldn't insert stencil: " + err.Error())
+				}
+			} else if st.stencilSVGPath != "" {
+				if raw, err := os.ReadFile(st.stencilSVGPath); err == nil {
+					if msg, err := a.cv.InsertSVG(raw, st.stencilSVGPath); err == nil {
+						a.notifyRaw(msg)
+					} else {
+						a.notifyRaw("Couldn't insert SVG stencil: " + err.Error())
+					}
+				}
+			}
+		}
+		if st.path != "" && st.del.Clicked(gtx) {
+			_ = os.Remove(st.path)
+			if st.stencilSidecar != "" && st.stencilSidecar != st.path {
+				_ = os.Remove(st.stencilSidecar)
+			}
+			a.refreshVault()
+			s.vaultLoaded = false
+		}
+		if st.dl.Clicked(gtx) {
+			a.downloadSticker(st)
 		}
 	}
 	for _, group := range [3][]*sticker{s.list, s.uml, s.sys} {
@@ -235,15 +452,21 @@ func (a *App) stickerPanel(gtx C) D {
 	if !s.loaded {
 		a.loadStickers()
 	}
+	if !s.vaultLoaded {
+		a.loadVaultStencils()
+	}
 	s.scroll.Axis = layout.Vertical
 	s.search.SingleLine = true
 	gtx = floating(gtx, 320)
 	head := func(gtx C) D {
 		ch := []layout.FlexChild{
 			layout.Flexed(1, func(gtx C) D {
-				l := material.H6(a.th, trText("Stickers & Components"))
+				l := material.H6(a.th, trText("Stencils & Stickers"))
 				l.Color = cText
 				return l.Layout(gtx)
+			}),
+			layout.Rigid(func(gtx C) D {
+				return a.rawChip(gtx, &s.importExcalidraw, ".excalidrawlib", false)
 			}),
 		}
 		if !touchUI { // sticker packs come from the internet: desktop only
@@ -252,7 +475,7 @@ func (a *App) stickerPanel(gtx C) D {
 		ch = append(ch, layout.Rigid(func(gtx C) D { return a.iconBtn(gtx, &s.close, gClose, false, "Close") }))
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, ch...)
 	}
-	hint := "Click any item to drop it onto the page. Select objects and press ☆ to save a custom sticker."
+	hint := "Click any stencil or sticker to insert it. Stencils load from individual .yaml / .svg files in your active vault."
 	const cols = 3
 	q := strings.TrimSpace(s.search.Text())
 
@@ -275,6 +498,9 @@ func (a *App) stickerPanel(gtx C) D {
 
 	before := len(rows)
 	if s.tab == 0 || s.tab == 1 {
+		addSection("VAULT STENCILS", s.vaultStencils)
+	}
+	if s.tab == 0 || s.tab == 2 {
 		var custom []*sticker
 		var packs []string
 		groups := map[string][]*sticker{}
@@ -295,23 +521,25 @@ func (a *App) stickerPanel(gtx C) D {
 			addSection(strings.ToUpper(pk), groups[pk])
 		}
 	}
-	if s.tab == 0 || s.tab == 2 {
+	if s.tab == 0 || s.tab == 3 {
 		addSection("UML COMPONENTS", s.uml)
 	}
-	if s.tab == 0 || s.tab == 3 {
+	if s.tab == 0 || s.tab == 4 {
 		addSection("SYSTEM DESIGN", s.sys)
 	}
 	if len(rows) == before {
-		msg := "No matching stickers or components."
+		msg := "No matching stencils, stickers or components."
 		if q != "" {
 			msg = fmt.Sprintf("No matches for %q.", q)
 		} else if s.tab == 1 {
+			msg = "No vault stencils yet. Tag .svg/.yaml files with 'stencil', set kind: 'stencil', or import .excalidrawlib."
+		} else if s.tab == 2 {
 			msg = "No saved stickers yet. Select items and press ☆, or download a sticker pack."
 		}
 		rows = append(rows, stickerRow{kind: 6, title: msg})
 	}
 
-	tabLabels := [4]string{"All", "Stickers", "UML", "System"}
+	tabLabels := [5]string{"All", "Stencils", "Stickers", "UML", "System"}
 	return layout.Inset{Top: 8, Left: 16, Right: 12, Bottom: 12}.Layout(gtx, func(gtx C) D {
 		return material.List(a.th, &s.scroll).Layout(gtx, len(rows), func(gtx C, i int) D {
 			row := rows[i]

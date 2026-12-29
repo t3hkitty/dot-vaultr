@@ -292,6 +292,9 @@ func (a *App) homeClicks(gtx C) {
 	a.reapTrashed(gtx)
 	h := &a.homeUI
 	a.templateClicks(gtx)
+	if a.useVaultHome() {
+		a.vaultHomeClicks(gtx)
+	}
 	// Clicks are read before Home is drawn: drawing a button uses up its
 	// clicks.
 	if h.keysBtn.Clicked(gtx) {
@@ -565,10 +568,10 @@ type folderInfo struct {
 	click       widget.Clickable
 }
 
-// isHomeFile reports whether Home lists the file: notebooks, PDFs and Docs.
+// isHomeFile reports whether Home lists the file: notebooks, PDFs, Docs, Markdown and SVG Leaves.
 func isHomeFile(p string) bool {
 	switch strings.ToLower(filepath.Ext(p)) {
-	case ".dott", ".ink", ".xopp", ".xoj", ".pdf", ".docx":
+	case ".dott", ".ink", ".xopp", ".xoj", ".pdf", ".docx", ".md", ".svg":
 		return true
 	}
 	return false

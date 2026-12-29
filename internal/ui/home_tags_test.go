@@ -42,6 +42,7 @@ func TestPinsAndTags(t *testing.T) {
 	th := material.NewTheme()
 	th.Shaper = canvas.Shaper()
 	a := newApp(new(app.Window), th, nil, inp.NewProvider(), Options{})
+	a.vaultUI.enabled = false // tests legacy flat homeBrowse layout
 	dir := t.TempDir()
 	a.cfg = cfg
 	a.cfg.SaveDir = dir

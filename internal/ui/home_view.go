@@ -89,6 +89,7 @@ func (a *App) homeView(gtx C) D {
 	} else if a.homePage() == "notebooks" && a.showWhatsNew() {
 		a.whatsNewCard(gtx)
 	}
+	a.moveVaultDialog(gtx)
 	return D{Size: size}
 }
 
@@ -159,6 +160,9 @@ func (a *App) homeMain(gtx C, shown []*noteInfo, query string, rail bool) {
 	}
 	if gallery {
 		parts = append(parts, a.homeGallery)
+	} else if a.useVaultHome() {
+		browse = len(parts)
+		parts = append(parts, func(gtx C) D { return a.vaultBookcaseMain(gtx, query, rail) })
 	} else {
 		if tags := a.libraryTags(); len(tags) > 0 {
 			parts = append(parts, func(gtx C) D { return a.tagRow(gtx, tags, query) })

@@ -51,24 +51,7 @@ func (a *App) swapSides() {
 }
 
 // toggleSplit is disabled on mobile phones (single-pane only).
-func (a *App) toggleSplit() {
-	return
-	if a.pane != nil {
-		if p := a.pane; p.doc.Dirty {
-			p.saveNow(p.savePath())
-		}
-		a.pane, a.paneActive = nil, false
-		return
-	}
-	p := newApp(a.w, a.th, a.exp, a.in, a.opts)
-	p.isPane = true
-	p.home = true
-	p.scanNotes()
-	a.pane, a.paneActive = p, true
-	if a.splitFrac == 0 {
-		a.splitFrac = 0.5
-	}
-}
+func (a *App) toggleSplit() {}
 
 // Tags for noticing which side was clicked.
 var leftSide, rightSide = new(int), new(int)

@@ -131,7 +131,7 @@ func (a *App) menuState(gtx C) menuState {
 // menuBusy: something is up that must be dealt with first.
 func (a *App) menuBusy() bool {
 	h := &a.homeUI
-	return a.loading != "" || a.tourUI.on || (a.exportUI.on || a.pngUI.on || a.graphUI.on) && !a.home || a.linkUI.on || a.keysUI.recording != "" ||
+	return a.loading != "" || a.tourUI.on || (a.exportUI.on || a.pngUI.on || a.graphUI.on) && !a.home || a.linkUI.on || a.vaultUI.moveUI.on || a.keysUI.recording != "" ||
 		a.home && (h.confirmDelete != nil || h.tagEdit.path != "")
 }
 
@@ -139,7 +139,11 @@ func (a *App) menuBusy() bool {
 func (a *App) focusedEditor(gtx C) *widget.Editor {
 	h := &a.homeUI
 	eds := []*widget.Editor{&h.search, &h.renameEd, &h.tagEdit.ed, &a.findUI.field, &a.linkUI.field, &a.customW, &a.customH,
-		&a.exportUI.from, &a.exportUI.to, &a.exportUI.header, &a.statsUI.confirmEd, &a.liveUI.code, &a.liveUI.chatEd, &a.stickerUI.search}
+		&a.exportUI.from, &a.exportUI.to, &a.exportUI.header, &a.statsUI.confirmEd, &a.liveUI.code, &a.liveUI.chatEd, &a.stickerUI.search,
+		&a.vaultUI.addVaultEd, &a.vaultUI.moveUI.targetEd}
+	if a.vaultUI.mdUI.on {
+		eds = append(eds, &a.vaultUI.mdUI.ed)
+	}
 	eds = append(eds, a.calcUI.editors()...)
 	for _, p := range []*colorPicker{a.penPicker, a.paperPicker, a.fillPicker} {
 		if p != nil {
@@ -151,7 +155,7 @@ func (a *App) focusedEditor(gtx C) *widget.Editor {
 			return e
 		}
 	}
-	if a.cv.Editing() && !a.home {
+	if a.cv.Editing() && !a.home && !a.vaultUI.mdUI.on {
 		return a.cv.Editor()
 	}
 	return nil
@@ -202,7 +206,7 @@ func menus(st menuState, native bool) []menubar.Menu {
 
 	file := []menubar.Item{act("New Notebook", actNew), act("New Window", actNewWindow), sep,
 		act("Open…", actOpen), openRecent, act("Annotate a PDF…", actAnnotate), sep,
-		act("Save", actSave), act("Save As…", actSaveAs), sep,
+		act("Save", actSave), act("Save As…", actSaveAs), fixed("moveVault", "Move to Vault…", binding{}, false), sep,
 		act("Export as PDF…", actExport), act("Export Page as PNG…", actExportPNG), sep,
 		fixed("backup", "Back Up Notebooks…", binding{}, false), sep}
 	file = append(file, act("Next Window", actNextWindow))
@@ -243,7 +247,8 @@ func menus(st menuState, native bool) []menubar.Menu {
 	}
 
 	insert := []menubar.Item{act("Page", actAddPage), act("Duplicate of This Page", actCopyPage), sep, act("Image…", actInsImage),
-		act("PDF Pages…", actInsPDF), act("Picture as a New Page…", actInsPicPage), act("Graph…", actGraph), act("Table", actTable), sep, act("Sticker", actStickers), act("Link…", actLink)}
+		act("PDF Pages…", actInsPDF), act("Picture as a New Page…", actInsPicPage), act("Graph…", actGraph), act("Table", actTable), sep,
+		act("Sticker", actStickers), fixed("importExcalidraw", "Import .excalidrawlib…", binding{}, false), act("Link…", actLink)}
 
 	var tools []menubar.Item
 	for _, t := range []struct {
@@ -409,6 +414,10 @@ func (a *App) runMenu(gtx C, id string, was *widget.Editor) {
 		} else {
 			a.replayTour()
 		}
+	case "moveVault":
+		a.openMoveVaultForCurrent()
+	case "importExcalidraw":
+		a.importExcalidrawLib()
 	case "github":
 		openExternal(RepoURL)
 	}

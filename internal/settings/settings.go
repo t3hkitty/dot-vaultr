@@ -124,6 +124,10 @@ type Settings struct {
 	// name → key ("Shortcut Shift G"; Shortcut is ⌘ on macOS, Ctrl
 	// elsewhere), "" for an action whose key was removed.
 	Keys map[string]string `json:",omitempty"`
+	// Vaults lists configured AnyMD vault root directories.
+	Vaults []string `json:",omitempty"`
+	// ActiveVault is the currently selected AnyMD vault root directory.
+	ActiveVault string `json:",omitempty"`
 }
 
 // PenFav is a saved pen: which tool, its type, colour and thickness.
@@ -257,4 +261,46 @@ func DefaultDir() string {
 		return "."
 	}
 	return filepath.Join(home, "Documents", "dot")
+}
+
+// AddVault registers dir in Vaults if not already present and returns true if added.
+func (s *Settings) AddVault(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	clean := filepath.Clean(dir)
+	for _, v := range s.Vaults {
+		if filepath.Clean(v) == clean {
+			return false
+		}
+	}
+	s.Vaults = append(s.Vaults, clean)
+	if s.ActiveVault == "" {
+		s.ActiveVault = clean
+	}
+	return true
+}
+
+// RemoveVault removes dir from Vaults.
+func (s *Settings) RemoveVault(dir string) {
+	clean := filepath.Clean(dir)
+	s.Vaults = slices.DeleteFunc(s.Vaults, func(v string) bool { return filepath.Clean(v) == clean })
+	if filepath.Clean(s.ActiveVault) == clean {
+		if len(s.Vaults) > 0 {
+			s.ActiveVault = s.Vaults[0]
+		} else {
+			s.ActiveVault = ""
+		}
+	}
+}
+
+// ActiveVaultDir returns the active vault root directory, falling back to Dir().
+func (s Settings) ActiveVaultDir() string {
+	if s.ActiveVault != "" {
+		return filepath.Clean(s.ActiveVault)
+	}
+	if len(s.Vaults) > 0 {
+		return filepath.Clean(s.Vaults[0])
+	}
+	return filepath.Clean(s.Dir())
 }

@@ -774,6 +774,15 @@ func (a *App) stylePanel(gtx C) D {
 				}
 				return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D { return a.rawChip(gtx, &a.selGroup, label, cv.SelectionGrouped()) })
 			})
+			if cv.CanPunchOut() {
+				add(func(gtx C) D {
+					label := "Punch Out"
+					if cv.SelectionHasPunch() {
+						label = "Toggle Punch"
+					}
+					return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D { return a.rawChip(gtx, &a.selPunch, label, cv.SelectionHasPunch()) })
+				})
+			}
 			add("SIZE & POSITION")
 			add(a.boxSection()...)
 			if st.Shapes || st.Lines {
@@ -1043,6 +1052,17 @@ func (a *App) selectionBar(gtx C) {
 					label = tip("Ungroup", actUngroup)
 				}
 				return a.iconBtn(gtx, &a.selGroup, gGroup, grouped, label)
+			}))
+		}
+		if a.cv.CanPunchOut() {
+			ch = append(ch, layout.Rigid(func(gtx C) D {
+				return layout.Inset{Top: 6, Left: 2, Right: 2}.Layout(gtx, func(gtx C) D {
+					label := "Punch Out"
+					if a.cv.SelectionHasPunch() {
+						label = "Toggle Punch"
+					}
+					return a.rawChip(gtx, &a.selPunch, label, a.cv.SelectionHasPunch())
+				})
 			}))
 		}
 		ch = append(ch,

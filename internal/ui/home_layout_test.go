@@ -41,6 +41,7 @@ func TestHomeLayout(t *testing.T) {
 	th := material.NewTheme()
 	th.Shaper = canvas.Shaper()
 	a := newApp(new(app.Window), th, nil, inp.NewProvider(), Options{})
+	a.vaultUI.enabled = false // tests legacy flat homeBrowse layout
 	a.cfg = cfg
 	a.w, a.isPane, a.home = nil, true, true
 	dir := t.TempDir()

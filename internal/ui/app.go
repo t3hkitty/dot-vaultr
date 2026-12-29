@@ -243,14 +243,27 @@ func (a *App) insertPages(pages []*document.Page) {
 
 func (a *App) insertImageFile() {
 	a.async(func() func() {
-		rc, err := a.chooseFile("png", "jpg", "jpeg", "gif")
+		rc, err := a.chooseFile("png", "jpg", "jpeg", "gif", "svg")
 		if err != nil {
 			return a.pickFailed(err)
 		}
 		defer rc.Close()
+		if path := pickedPath(rc); path != "" && strings.EqualFold(filepath.Ext(path), ".svg") {
+			return func() { a.ingestAndOpenLeaf(path, true) }
+		}
 		data, err := io.ReadAll(rc)
 		if err != nil {
 			return func() { a.notifyRaw("Couldn't read image: " + err.Error()) }
+		}
+		if name := pickedName(rc, ""); strings.EqualFold(filepath.Ext(name), ".svg") || bytes.Contains(bytes.TrimSpace(data[:min(256, len(data))]), []byte("<svg")) {
+			return func() {
+				msg, err := a.cv.InsertSVG(data, "")
+				if err != nil {
+					a.notifyRaw("Couldn't insert SVG: " + err.Error())
+				} else {
+					a.notifyRaw(msg)
+				}
+			}
 		}
 		return func() {
 			if err := a.cv.InsertImage(data); err != nil {
@@ -422,6 +435,7 @@ type App struct {
 	pdfSides                                            int      // how many sides it last reported
 	home                                                bool     // the Home page (all notebooks) is showing
 	homeUI                                              homeState
+	vaultUI                                             vaultHomeState
 	statsUI                                             statsState
 	boardUI                                             boardState    // the Leaderboard page
 	settingsUI                                          settingsState // the Settings page
@@ -468,7 +482,7 @@ type App struct {
 	// Styling the selection, and the hand-drawn look for new shapes.
 	selW, selRound, selOpacity             widget.Float
 	selSketchB, sketchB                    widget.Bool
-	selGroup                               widget.Clickable
+	selGroup, selPunch                     widget.Clickable
 	selFront, selBack                      widget.Clickable
 	boxUI                                  boxEdit      // the selection's size, place and shape
 	shapeRound                             widget.Float // corner roundness, Shape tool
@@ -744,6 +758,7 @@ func newApp(w *app.Window, th *material.Theme, exp *explorer.Explorer, in *input
 	a.customW.SetText("210")
 	a.customH.SetText("297")
 	a.applySettings()
+	a.vaultUI.enabled = true
 	motionOff, a.homeUI.byName = cfg.NoMotion, cfg.SortByName
 	accentName = cfg.Accent
 	setUIScale(cfg.UIScale)
@@ -1000,7 +1015,7 @@ func (a *App) newNotebook() {
 
 func (a *App) doOpen() {
 	a.async(func() func() {
-		rc, err := a.chooseFile("dott", "ink", "xopp", "xoj", "pdf", "docx")
+		rc, err := a.chooseFile("dott", "ink", "xopp", "xoj", "pdf", "docx", "md", "svg")
 		if err != nil {
 			return a.pickFailed(err)
 		}
@@ -1022,8 +1037,12 @@ func (a *App) doOpen() {
 			}
 		}
 		if name != "" {
-			if strings.EqualFold(filepath.Ext(name), ".pdf") {
+			ext := strings.ToLower(filepath.Ext(name))
+			if ext == ".pdf" {
 				return func() { a.openPDF(name) }
+			}
+			if ext == ".md" || ext == ".svg" {
+				return func() { a.ingestAndOpenLeaf(name, false) }
 			}
 			d, err := document.OpenFile(name)
 			if err != nil {
@@ -1709,6 +1728,11 @@ func (a *App) layout(gtx C) {
 		a.enter.home, a.enter.seen = true, true
 		return
 	}
+	if a.vaultUI.mdUI.on {
+		a.mdLeafView(gtx)
+		a.moveVaultDialog(gtx)
+		return
+	}
 	if a.loading != "" {
 		paint.Fill(gtx.Ops, canvas.DeskColor)
 		at(gtx, layout.Center, layout.Inset{}, func(gtx C) D {
@@ -1758,6 +1782,7 @@ func (a *App) layout(gtx C) {
 		a.exportDialog(gtx)
 		a.pngExportDialog(gtx)
 		a.linkDialog(gtx)
+		a.moveVaultDialog(gtx)
 		a.packDialog(gtx)
 		a.graphDialog(gtx)
 		a.barPanel(gtx)
@@ -1839,7 +1864,8 @@ func (a *App) typing(gtx C) bool {
 		gtx.Source.Focused(&a.exportUI.header) || gtx.Source.Focused(&a.statsUI.confirmEd) ||
 		gtx.Source.Focused(&a.stickerUI.search) ||
 		gtx.Source.Focused(&a.panelFont.search) || gtx.Source.Focused(&a.fmtFont.search) || gtx.Source.Focused(&a.settingsUI.styleFontDrop.search) ||
-		a.findUI.on && gtx.Source.Focused(&a.findUI.field) || a.paletteUI.on || a.searchingShortcuts(gtx) || a.liveTyping(gtx)
+		a.findUI.on && gtx.Source.Focused(&a.findUI.field) || a.paletteUI.on || a.searchingShortcuts(gtx) || a.liveTyping(gtx) ||
+		a.vaultUI.mdUI.on || a.vaultUI.moveUI.on || gtx.Source.Focused(&a.vaultUI.addVaultEd)
 }
 
 func (a *App) handleKeys(gtx C) {

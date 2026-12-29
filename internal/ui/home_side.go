@@ -165,6 +165,10 @@ func (a *App) sideTop(rail bool) []sidePart {
 		}
 		return parts
 	}
+	if a.useVaultHome() {
+		parts = append(parts, a.vaultSidebarSection(rail)...)
+		parts = append(parts, sidePart{w: a.sideLine})
+	}
 	if !rail {
 		parts = append(parts, sidePart{w: func(gtx C) D { return a.sideHeading(gtx, "Folders") }})
 	}

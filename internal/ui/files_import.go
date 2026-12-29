@@ -17,6 +17,7 @@ import (
 
 	"dot/internal/document"
 	"dot/internal/pdf"
+	"dot/internal/vaultr"
 )
 
 // externalFileSet is the result of sorting dropped or copied paths into
@@ -25,11 +26,13 @@ type externalFileSet struct {
 	all       []string // supported files, in order
 	pdfs      []string
 	notebooks []string
+	mds       []string
+	svgs      []string
 	skipped   []string
 }
 
-// classifyExternalFiles stats paths and sorts them into PDFs, notebooks and
-// things to skip (directories, missing files, other file types).
+// classifyExternalFiles stats paths and sorts them into PDFs, notebooks,
+// Markdown/SVG Leaves, and things to skip (directories, missing files, other types).
 func classifyExternalFiles(paths []string) externalFileSet {
 	var set externalFileSet
 	seen := map[string]bool{}
@@ -48,9 +51,14 @@ func classifyExternalFiles(paths []string) externalFileSet {
 			continue
 		}
 		set.all = append(set.all, clean)
-		if strings.EqualFold(filepath.Ext(clean), ".pdf") {
+		switch strings.ToLower(filepath.Ext(clean)) {
+		case ".pdf":
 			set.pdfs = append(set.pdfs, clean)
-		} else {
+		case ".md":
+			set.mds = append(set.mds, clean)
+		case ".svg":
+			set.svgs = append(set.svgs, clean)
+		default:
 			set.notebooks = append(set.notebooks, clean)
 		}
 	}
@@ -129,9 +137,8 @@ func (a *App) importFolder() string {
 }
 
 // handleExternalFiles adds files pasted from the clipboard or dropped onto
-// the window. On Home they are copied into the folder Home is showing. In a
-// notebook, PDFs become pages after the current page and notebook files are
-// copied beside the open notebook.
+// the window. .md and .svg files route through the live Vaultr pipeline into
+// the active vault (preserving original files + creating paired .yaml sidecars).
 func (a *App) handleExternalFiles(paths []string) {
 	if len(paths) == 0 {
 		return
@@ -139,32 +146,88 @@ func (a *App) handleExternalFiles(paths []string) {
 	set := classifyExternalFiles(paths)
 	if a.home {
 		if len(set.all) == 0 {
-			a.notify("Can only add PDFs, dot! and Xournal notebooks")
+			a.notify("Can only add PDFs, .md, .svg, dot! and Xournal notebooks")
 			return
 		}
 		dir := a.homeDir()
+		vaultRoot := a.activeVaultRoot()
+		mds, svgs := set.mds, set.svgs
+		others := append(append([]string{}, set.pdfs...), set.notebooks...)
+		skipped := set.skipped
 		a.async(func() func() {
-			res := importFilesToDir(set.all, dir)
-			res.skipped = set.skipped
+			res := fileImportResult{skipped: skipped}
+			if len(others) > 0 {
+				cp := importFilesToDir(others, dir)
+				res.added = append(res.added, cp.added...)
+				res.failed = append(res.failed, cp.failed...)
+			}
+			p := &vaultr.Pipeline{VaultRoot: vaultRoot}
+			for _, f := range mds {
+				leaf, _, err := p.IngestFile(f, vaultr.IngestOptions{Category: "notes"})
+				if err != nil {
+					res.failed = append(res.failed, filepath.Base(f)+": "+err.Error())
+				} else if leaf != nil {
+					res.added = append(res.added, leaf.PrimaryPath)
+				}
+			}
+			for _, f := range svgs {
+				leaf, _, err := p.IngestFile(f, vaultr.IngestOptions{Category: "art"})
+				if err != nil {
+					res.failed = append(res.failed, filepath.Base(f)+": "+err.Error())
+				} else if leaf != nil {
+					res.added = append(res.added, leaf.PrimaryPath)
+				}
+			}
 			return func() {
+				a.refreshVault()
 				a.scanNotes()
-				a.notifyImportResult(res, dir)
+				a.notifyImportResult(res, vaultRoot)
 			}
 		})
 		return
 	}
 	if len(set.all) == 0 {
-		a.notify("Can only add PDFs, dot! and Xournal notebooks")
+		a.notify("Can only add PDFs, .md, .svg, dot! and Xournal notebooks")
 		return
 	}
 	dir := a.importFolder()
-	notebooks, pdfs, skipped := set.notebooks, set.pdfs, set.skipped
+	vaultRoot := a.activeVaultRoot()
+	notebooks, pdfs, mds, svgs, skipped := set.notebooks, set.pdfs, set.mds, set.svgs, set.skipped
 	a.async(func() func() {
 		res := fileImportResult{}
 		if len(notebooks) > 0 {
 			copied := importFilesToDir(notebooks, dir)
 			res.added = copied.added
 			res.failed = copied.failed
+		}
+		p := &vaultr.Pipeline{VaultRoot: vaultRoot}
+		type leafData struct {
+			ext  string
+			path string
+			data []byte
+		}
+		var projected []leafData
+		for _, f := range mds {
+			leaf, _, err := p.IngestFile(f, vaultr.IngestOptions{Category: "notes"})
+			if err != nil {
+				res.failed = append(res.failed, filepath.Base(f)+": "+err.Error())
+				continue
+			}
+			res.added = append(res.added, leaf.PrimaryPath)
+			if raw, err := os.ReadFile(leaf.PrimaryPath); err == nil {
+				projected = append(projected, leafData{ext: ".md", path: leaf.PrimaryPath, data: raw})
+			}
+		}
+		for _, f := range svgs {
+			leaf, _, err := p.IngestFile(f, vaultr.IngestOptions{Category: "art"})
+			if err != nil {
+				res.failed = append(res.failed, filepath.Base(f)+": "+err.Error())
+				continue
+			}
+			res.added = append(res.added, leaf.PrimaryPath)
+			if raw, err := os.ReadFile(leaf.PrimaryPath); err == nil {
+				projected = append(projected, leafData{ext: ".svg", path: leaf.PrimaryPath, data: raw})
+			}
 		}
 		type pdfLoad struct {
 			path  string
@@ -183,7 +246,19 @@ func (a *App) handleExternalFiles(paths []string) {
 					parts = append(parts, importResultMessage(res, dir))
 				}
 				if len(res.failed) > 0 {
-					parts = append(parts, "Couldn't copy "+res.failed[0])
+					parts = append(parts, "Couldn't import "+res.failed[0])
+				}
+			}
+			for _, pr := range projected {
+				if pr.ext == ".md" {
+					if err := a.cv.InsertMarkdown(string(pr.data), pr.path); err == nil {
+						parts = append(parts, "Projected "+filepath.Base(pr.path))
+					}
+				} else if pr.ext == ".svg" {
+					if msg, err := a.cv.InsertSVG(pr.data, pr.path); err == nil {
+						a.vaultUI.svgSourcePath = pr.path
+						parts = append(parts, msg)
+					}
 				}
 			}
 			var pages []*document.Page
@@ -211,8 +286,11 @@ func (a *App) handleExternalFiles(paths []string) {
 			if len(skipped) > 0 && len(parts) > 0 {
 				parts = append(parts, fmt.Sprintf("skipped %d", len(skipped)))
 			}
+			if len(projected) > 0 {
+				a.refreshVault()
+			}
 			if len(parts) == 0 {
-				a.notify("Can only add PDFs, dot! and Xournal notebooks")
+				a.notify("Can only add PDFs, .md, .svg, dot! and Xournal notebooks")
 				return
 			}
 			a.notifyRaw(strings.Join(parts, " · "))

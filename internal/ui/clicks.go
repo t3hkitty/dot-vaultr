@@ -567,6 +567,14 @@ func (a *App) handleClicks(gtx C) {
 			cv.Group()
 		}
 	}
+	if a.selPunch.Clicked(gtx) {
+		msg, err := cv.TogglePunchOut()
+		if err != nil {
+			a.notifyRaw("Punch Out: " + err.Error())
+		} else if msg != "" {
+			a.notifyRaw(msg)
+		}
+	}
 	a.styleSelection(gtx)
 	a.editShape(gtx)
 	if a.selCopy.Clicked(gtx) {

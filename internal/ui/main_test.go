@@ -12,7 +12,8 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	for _, k := range []string{"HOME", "XDG_CONFIG_HOME", "AppData", "USERPROFILE"} {
+	os.Unsetenv("XDG_CONFIG_HOME")
+	for _, k := range []string{"HOME", "AppData", "USERPROFILE"} {
 		os.Setenv(k, home)
 	}
 	code := m.Run()
