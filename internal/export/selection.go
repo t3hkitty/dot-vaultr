@@ -16,6 +16,7 @@ import (
 
 	"dot/internal/canvas"
 	"dot/internal/document"
+	"dot/internal/object3l"
 )
 
 // Exporting a selection: a picture of just those items, to drop into
@@ -231,6 +232,11 @@ func svgRich(s *strings.Builder, e *document.RawElement, size float32) {
 }
 
 func svgImage(s *strings.Builder, e *document.RawElement) {
+	l, t, r, btm := e.Float("left"), e.Float("top"), e.Float("right"), e.Float("bottom")
+	if obj, ok := object3l.FromElement(e); ok {
+		s.WriteString(object3l.ExportSVGGroup(obj, float64(l), float64(t), float64(r-l), float64(btm-t)))
+		return
+	}
 	img := e.Image()
 	if img == nil {
 		return
@@ -239,7 +245,6 @@ func svgImage(s *strings.Builder, e *document.RawElement) {
 	if err := png.Encode(&buf, img); err != nil {
 		return
 	}
-	l, t, r, btm := e.Float("left"), e.Float("top"), e.Float("right"), e.Float("bottom")
 	op := ""
 	if a := document.Opacity(e); a < 255 {
 		op = fmt.Sprintf(` opacity="%.3f"`, float64(a)/255)

@@ -16,6 +16,7 @@ import (
 	"gioui.org/widget"
 
 	"dot/internal/document"
+	"dot/internal/object3l"
 )
 
 // All drawing here is in page-local pt. Callers apply a zoom transform, so
@@ -594,29 +595,37 @@ func circle(p Pather, c f32.Point, r float32) {
 
 // drawImage renders an <image> element kept from a Xournal++ file.
 func drawImage(ops *op.Ops, e *document.RawElement) {
-	img := e.Image()
-	if img == nil {
+	left, top, right, bottom := e.Float("left"), e.Float("top"), e.Float("right"), e.Float("bottom")
+	if right <= left || bottom <= top {
 		return
 	}
-	left, top, right, bottom := e.Float("left"), e.Float("top"), e.Float("right"), e.Float("bottom")
-	b := img.Bounds()
-	if right <= left || bottom <= top || b.Dx() == 0 || b.Dy() == 0 {
+	imageMu.Lock()
+	imgOp, cached := imageOps[e]
+	imageMu.Unlock()
+	if !cached {
+		var img image.Image
+		if object3l.IsObject3L(e) {
+			img = renderObject3LToImage(e)
+		} else {
+			img = e.Image()
+		}
+		if img == nil || img.Bounds().Dx() == 0 || img.Bounds().Dy() == 0 {
+			return
+		}
+		imgOp = paint.NewImageOp(img)
+		imageMu.Lock()
+		imageOps[e] = imgOp
+		imageMu.Unlock()
+	}
+	sz := imgOp.Size()
+	if sz.X == 0 || sz.Y == 0 {
 		return
 	}
 	defer turn(ops, e).Pop()
-	sx, sy := (right-left)/float32(b.Dx()), (bottom-top)/float32(b.Dy())
+	sx, sy := (right-left)/float32(sz.X), (bottom-top)/float32(sz.Y)
 	defer op.Affine(f32.AffineId().Scale(f32.Point{}, f32.Pt(sx, sy)).Offset(f32.Pt(left, top))).Push(ops).Pop()
 	if a := document.Opacity(e); a < 255 {
 		defer paint.PushOpacity(ops, float32(a)/255).Pop()
-	}
-	imageMu.Lock()
-	defer imageMu.Unlock()
-	imgOp, ok := imageOps[e]
-	if !ok {
-		// Reuse the ImageOp so the GPU texture is uploaded once, not on
-		// every page re-record.
-		imgOp = paint.NewImageOp(img)
-		imageOps[e] = imgOp
 	}
 	imgOp.Add(ops)
 	paint.PaintOp{}.Add(ops)
