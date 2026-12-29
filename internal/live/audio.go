@@ -1,4 +1,4 @@
-//go:build !android && (!windows || amd64)
+//go:build cgo && !android && (!windows || amd64)
 
 package live
 

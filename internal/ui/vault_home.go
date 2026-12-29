@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -17,6 +18,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+	"gioui.org/x/explorer"
 
 	"dot/internal/anymd"
 	"dot/internal/document"
@@ -37,6 +39,8 @@ type vaultHomeState struct {
 
 	addVaultOpen   bool
 	addVaultBtn    widget.Clickable
+	chooseVaultBtn widget.Clickable
+	pathToggleBtn  widget.Clickable
 	addVaultEd     widget.Editor
 	addVaultOK     widget.Clickable
 	addVaultCancel widget.Clickable
@@ -114,13 +118,38 @@ func (a *App) switchVault(dir string) {
 	a.cfg.AddVault(clean)
 	a.cfg.ActiveVault = clean
 	a.cfg.SaveDir = clean
-	_ = settings.Save(a.cfg)
+	_ = settings.Save(a.collectSettings())
 	a.vaultUI.activeCat = "all"
 	a.vaultUI.activeSubtab = "all"
 	a.vaultUI.activeJournal = ""
 	a.refreshVault()
 	a.scanNotes()
 	a.notifyRaw("Switched vault to " + filepath.Base(clean))
+}
+
+func (a *App) chooseVaultFolder() {
+	if a.exp == nil {
+		a.vaultUI.addVaultOpen = true
+		a.vaultUI.addVaultEd.SingleLine = true
+		return
+	}
+	a.async(func() func() {
+		dir, err := a.exp.ChooseFolder()
+		if err != nil {
+			if errors.Is(err, explorer.ErrUserDecline) {
+				return nil
+			}
+			return func() {
+				a.vaultUI.addVaultOpen = true
+				a.vaultUI.addVaultEd.SingleLine = true
+				a.notifyRaw("Folder picker unavailable: " + err.Error())
+			}
+		}
+		if dir == "" {
+			return nil
+		}
+		return func() { a.switchVault(dir) }
+	})
 }
 
 func (a *App) vaultListDirs() []string {
@@ -164,7 +193,10 @@ func (a *App) vaultHomeClicks(gtx C) {
 		a.refreshVault()
 		a.notify("Vault index refreshed")
 	}
-	if v.addVaultBtn.Clicked(gtx) {
+	if v.addVaultBtn.Clicked(gtx) || v.chooseVaultBtn.Clicked(gtx) {
+		a.chooseVaultFolder()
+	}
+	if v.pathToggleBtn.Clicked(gtx) {
 		v.addVaultOpen = !v.addVaultOpen
 		v.addVaultEd.SingleLine = true
 	}
@@ -371,11 +403,15 @@ func (a *App) ingestAndOpenLeaf(srcPath string, alsoProjectOnCanvas bool) {
 
 // vaultSidebarSection renders the Vault Switcher inside Home's sidebar.
 func (a *App) vaultSidebarSection(rail bool) []sidePart {
-	if rail {
-		return nil
-	}
 	v := &a.vaultUI
 	a.ensureVaultLoaded()
+	if rail {
+		return []sidePart{
+			{w: func(gtx C) D {
+				return a.sideRow(gtx, &v.addVaultBtn, gAdd, "Add Vault Folder…", true, sideLook{})
+			}},
+		}
+	}
 	parts := []sidePart{
 		{w: func(gtx C) D { return a.sideHeading(gtx, "Vaults") }},
 	}
@@ -391,9 +427,16 @@ func (a *App) vaultSidebarSection(rail bool) []sidePart {
 			return a.sideRow(gtx, btnFor(&v.vaultBtns, dir), gFolder, name, false, look)
 		}})
 	}
-	parts = append(parts, sidePart{w: func(gtx C) D {
-		return a.sideRow(gtx, &v.addVaultBtn, gAdd, "Add Vault…", false, sideLook{})
-	}})
+	parts = append(parts,
+		sidePart{w: func(gtx C) D {
+			return a.sideRow(gtx, &v.addVaultBtn, gAdd, "Add Vault Folder…", false, sideLook{})
+		}},
+		sidePart{w: func(gtx C) D {
+			return layout.Inset{Left: 8, Top: 2, Bottom: 2}.Layout(gtx, func(gtx C) D {
+				return a.rawChip(gtx, &v.pathToggleBtn, "Enter path…", v.addVaultOpen)
+			})
+		}},
+	)
 	if v.addVaultOpen {
 		parts = append(parts, sidePart{w: func(gtx C) D {
 			return layout.Inset{Top: 4, Bottom: 4}.Layout(gtx, func(gtx C) D {
@@ -467,12 +510,16 @@ func (a *App) vaultBookcaseMain(gtx C, query string, rail bool) D {
 	}
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		// Vault header + Leaves/Journals switch
+		// Vault header + Choose Vault button + Leaves/Journals switch
 		layout.Rigid(func(gtx C) D {
 			return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx C) D {
 						return a.rawText(gtx, "Vault: "+tax.Vault, cMuted, 12)
+					}),
+					layout.Rigid(layout.Spacer{Width: 8}.Layout),
+					layout.Rigid(func(gtx C) D {
+						return a.rawChip(gtx, &v.chooseVaultBtn, "Choose Vault…", false)
 					}),
 					layout.Rigid(layout.Spacer{Width: 10}.Layout),
 					layout.Rigid(func(gtx C) D {

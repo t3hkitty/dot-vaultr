@@ -1131,11 +1131,14 @@ func (a *App) chooseSaveFolderThen(then func()) {
 				defer then()
 			}
 			a.cfg.SaveDir = dir
+			a.cfg.AddVault(dir)
+			a.cfg.ActiveVault = dir
 			a.homeUI.dir = "" // show the new folder from its top
 			settings.Save(a.collectSettings())
 			stats.SetBackupDir(dir)
 			a.notifyRaw("New notebooks save to " + shortPath(dir))
 			if a.home {
+				a.refreshVault()
 				a.scanNotes() // show the new folder's notebooks
 			}
 		}

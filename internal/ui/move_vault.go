@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+	"gioui.org/x/explorer"
 
 	"dot/internal/anymd"
 	"dot/internal/vaultr"
@@ -27,6 +29,7 @@ type moveVaultState struct {
 	sidecarPath string
 	targetEd    widget.Editor
 	targetBtns  map[string]*widget.Clickable
+	browseBtn   widget.Clickable
 	moveBtn     widget.Clickable
 	cancelBtn   widget.Clickable
 }
@@ -99,6 +102,24 @@ func (a *App) moveVaultDialog(gtx C) {
 			target = d
 		}
 	}
+	if mv.browseBtn.Clicked(gtx) && a.exp != nil {
+		a.async(func() func() {
+			dir, err := a.exp.ChooseFolder()
+			if err != nil {
+				if errors.Is(err, explorer.ErrUserDecline) {
+					return nil
+				}
+				return func() { a.notifyRaw("Folder picker unavailable: " + err.Error()) }
+			}
+			if dir == "" {
+				return nil
+			}
+			return func() {
+				mv.targetEd.SetText(dir)
+				a.redraw()
+			}
+		})
+	}
 	if mv.moveBtn.Clicked(gtx) && target != "" {
 		payloads, scPath, lbl := mv.payloads, mv.sidecarPath, mv.label
 		mv.on = false
@@ -110,7 +131,7 @@ func (a *App) moveVaultDialog(gtx C) {
 	paint.FillShape(gtx.Ops, color.NRGBA{0, 0, 0, 0x99}, clip.Rect{Max: size}.Op())
 	block(gtx, image.Rectangle{Max: size}, 0)
 	at(gtx, layout.Center, layout.Inset{Top: 20, Bottom: 20, Left: 20, Right: 20}, func(gtx C) D {
-		w := min(gtx.Dp(420), size.X-gtx.Dp(40))
+		w := min(gtx.Dp(440), size.X-gtx.Dp(40))
 		cg := gtx
 		cg.Constraints = layout.Constraints{Min: image.Pt(w, 0), Max: image.Pt(w, size.Y-gtx.Dp(80))}
 		return card(cg, func(gtx C) D {
@@ -138,7 +159,13 @@ func (a *App) moveVaultDialog(gtx C) {
 				}
 				children = append(children,
 					layout.Rigid(layout.Spacer{Height: 8}.Layout),
-					layout.Rigid(func(gtx C) D { return a.wideFieldLive(gtx, &mv.targetEd, "/path/to/target-vault") }),
+					layout.Rigid(func(gtx C) D {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Flexed(1, func(gtx C) D { return a.wideFieldLive(gtx, &mv.targetEd, "/path/to/target-vault") }),
+							layout.Rigid(layout.Spacer{Width: 8}.Layout),
+							layout.Rigid(func(gtx C) D { return a.rawChip(gtx, &mv.browseBtn, "Browse Folder…", false) }),
+						)
+					}),
 					layout.Rigid(layout.Spacer{Height: 14}.Layout),
 					layout.Rigid(func(gtx C) D {
 						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
